@@ -1,0 +1,11 @@
+node_modules
+dist
+src-tauri/target
+src-tauri/gen
+agent/build
+src-tauri/resources/mdroids-agent.jar
+# 开发构建下载的内置 platform-tools
+/platform-tools
+/platform-tools.zip
+/.platform-tools-extract
+/release

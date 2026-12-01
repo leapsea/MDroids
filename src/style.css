@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* Tailwind v4：可被 @apply 复用的自定义类需用 @utility 声明 */
+@utility btn {
+  @apply inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-40;
+}
+@utility btn-primary {
+  @apply btn bg-emerald-600 text-white hover:bg-emerald-500;
+}
+@utility btn-ghost {
+  @apply btn bg-zinc-800 text-zinc-200 hover:bg-zinc-700;
+}
+/* 设备卡片右上角图标按钮（深色半透明底上） */
+@utility card-icon {
+  @apply flex size-6 items-center justify-center rounded text-zinc-300 transition-colors hover:bg-zinc-700 hover:text-zinc-50 focus-visible:ring-1 focus-visible:ring-emerald-500 focus-visible:outline-none active:bg-zinc-600 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent;
+}
+/* 弹出菜单项（设备卡片「⋯」菜单等） */
+@utility menu-item {
+  @apply block w-full px-3 py-1.5 text-left text-zinc-200 hover:bg-zinc-800 focus-visible:bg-zinc-800 focus-visible:outline-none active:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent;
+}
+/* 行内小图标按钮（步骤排序 / 复制 / 删除等）：hover / active / focus / disabled 状态齐全 */
+@utility btn-icon {
+  @apply rounded px-1.5 py-0.5 text-sm text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200 focus-visible:ring-1 focus-visible:ring-emerald-500 focus-visible:outline-none active:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent;
+}
+/*
+ * 按危险程度分级的按钮（由轻到重）：
+ * btn-ghost 无副作用 → btn-caution 会改变设备状态但可恢复（琥珀）
+ * → btn-risk 中断设备运行（浅红）→ btn-danger 不可撤销 / 需人工恢复（实心红）
+ * 底色用 900/950 色阶，日间主题下会映射为浅色，两种主题都清晰。
+ */
+@utility btn-caution {
+  @apply btn border border-amber-800 bg-amber-950 text-amber-300 hover:bg-amber-900;
+}
+@utility btn-risk {
+  @apply btn border border-rose-800 bg-rose-950 text-rose-300 hover:bg-rose-900;
+}
+@utility btn-danger {
+  @apply btn bg-rose-600/90 text-white hover:bg-rose-500;
+}
+@utility input {
+  @apply w-full rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-100 outline-none focus:border-emerald-500;
+}
+@utility card {
+  @apply rounded-lg border border-zinc-800 bg-zinc-900/60;
+}
+@utility label {
+  @apply mb-1 block text-xs text-zinc-400;
+}
+@utility badge {
+  @apply inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap;
+}
+
+html, body, #app { height: 100%; }
+body { margin: 0; background: var(--color-zinc-950); color: var(--color-zinc-200); -webkit-font-smoothing: antialiased; }
+
+:root { color-scheme: dark; }
+
+/*
+ * 日间主题：界面按深色设计，统一使用 zinc-950 底 / zinc-200 字等色阶。
+ * 这里在 data-theme="light" 下把调色板变量反转（深色阶 ↔ 浅色阶），
+ * 所有组件无需逐个添加 dark: 变体即可得到白底界面。
+ * 强调色只反转用作底色/浅色字的色阶，500/600（按钮、状态点）保持不变。
+ */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --color-zinc-950: oklch(100% 0 0);
+  --color-zinc-900: oklch(98.5% 0 none);
+  --color-zinc-800: oklch(92% 0.004 286.32);
+  --color-zinc-700: oklch(87.1% 0.006 286.286);
+  --color-zinc-600: oklch(70.5% 0.015 286.067);
+  --color-zinc-400: oklch(44.2% 0.017 285.786);
+  --color-zinc-300: oklch(37% 0.013 285.805);
+  --color-zinc-200: oklch(27.4% 0.006 286.033);
+  --color-zinc-100: oklch(21% 0.006 285.885);
+  --color-zinc-50: oklch(14.1% 0.005 285.823);
+
+  --color-emerald-950: oklch(97.9% 0.021 166.113);
+  --color-emerald-900: oklch(95% 0.052 163.051);
+  --color-emerald-800: oklch(90.5% 0.093 164.15);
+  --color-emerald-700: oklch(84.5% 0.143 164.978);
+  --color-emerald-400: oklch(59.6% 0.145 163.225);
+  --color-emerald-300: oklch(50.8% 0.118 165.612);
+  --color-emerald-200: oklch(43.2% 0.095 166.913);
+
+  --color-rose-950: oklch(96.9% 0.015 12.422);
+  --color-rose-900: oklch(94.1% 0.03 12.58);
+  --color-rose-800: oklch(89.2% 0.058 10.001);
+  --color-rose-700: oklch(81% 0.117 11.638);
+  --color-rose-400: oklch(58.6% 0.253 17.585);
+  --color-rose-300: oklch(51.4% 0.222 16.935);
+  --color-rose-200: oklch(45.5% 0.188 13.697);
+
+  --color-sky-950: oklch(97.7% 0.013 236.62);
+  --color-sky-900: oklch(95.1% 0.026 236.824);
+  --color-sky-800: oklch(90.1% 0.058 230.902);
+  --color-sky-700: oklch(82.8% 0.111 230.318);
+  --color-sky-400: oklch(58.8% 0.158 241.966);
+  --color-sky-300: oklch(50% 0.134 242.749);
+  --color-sky-200: oklch(44.3% 0.11 240.79);
+
+  --color-amber-950: oklch(98.7% 0.022 95.277);
+  --color-amber-900: oklch(96.2% 0.059 95.617);
+  --color-amber-800: oklch(92.4% 0.12 95.746);
+  --color-amber-700: oklch(87.9% 0.169 91.605);
+  --color-amber-400: oklch(66.6% 0.179 58.318);
+  --color-amber-300: oklch(55.5% 0.163 48.998);
+  --color-amber-200: oklch(47.3% 0.137 46.201);
+}
+
+/*
+ * 下拉框：去掉 WebKit 原生外观（高度、底色、双箭头与 .input 不一致），
+ * 改用与输入框相同的盒模型 + 自绘单箭头；箭头取中性灰，日/夜主题下都清晰。
+ */
+select.input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 2rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2371717a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+  background-size: 14px 14px;
+  cursor: pointer;
+}
+
+@layer components {
+  /* 自动布局；使用 TableHead 的表格由 useTable 切换为 fixed 布局以支持拖动列宽，内容超出列宽时裁切 */
+  table.grid-table { @apply w-full text-sm; }
+  table.grid-table th { @apply overflow-hidden border-b border-zinc-800 px-3 py-2 text-left text-xs font-medium text-ellipsis whitespace-nowrap text-zinc-400; }
+  table.grid-table td { @apply overflow-hidden border-b border-zinc-800/60 px-3 py-2 text-ellipsis; }
+  /*
+   * WebKit 中表格单元格是「选区根」：三击选中整段后选区包含段尾换行，单元格会把行尾空白一并画成高亮。
+   * 单元格本身不可选、其中的元素可选，选区终点被限制在文字末尾，高亮只覆盖文字。
+   * 因此单元格内的文字必须包在元素里（如 <span>），直接写在 <td> 里的文字将无法选中。
+   */
+  /* 用 @apply 生成带 -webkit- 前缀的声明：WKWebView 只认 -webkit-user-select，裸写 user-select 不生效 */
+  table.grid-table td { @apply select-none; }
+  table.grid-table td * { @apply select-text; }
+}
+
+/* 不确定进度条：总量未知（统计中 / 超出 sync 协议可表示范围）时来回滑动的色块 */
+@keyframes progress-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+.progress-indeterminate { animation: progress-indeterminate 1.2s ease-in-out infinite; }
+/* 下载中心图标：有进行中任务时箭头轻微上下浮动 */
+@keyframes download-nudge {
+  0%, 100% { transform: translateY(-1px); }
+  50% { transform: translateY(1.5px); }
+}
+.download-nudge { animation: download-nudge 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .progress-indeterminate { animation: none; transform: none; opacity: 0.6; }
+  .download-nudge { animation: none; }
+}

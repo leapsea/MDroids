@@ -1,0 +1,14 @@
+{
+  "platformTools": {
+    "downloads": {
+      "windows": "https://dl.google.com/android/repository/platform-tools-latest-windows.zip?hl=zh-cn",
+      "macos": "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip?hl=zh-cn",
+      "linux": "https://dl.google.com/android/repository/platform-tools-latest-linux.zip"
+    },
+    "repositoryXml": "https://dl.google.com/android/repository/repository2-3.xml"
+  },
+  "scrcpy": {
+    "version": "5.0.1",
+    "serverUrl": "https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1"
+  }
+}

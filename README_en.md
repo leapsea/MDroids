@@ -73,6 +73,20 @@ npm run tauri build      # package
 
 On first launch, download the bundled platform-tools from the Dashboard, or switch to the system adb (from PATH / ANDROID_HOME).
 
+## Release (GitHub Actions)
+
+Pushing a version tag makes [release.yml](.github/workflows/release.yml) build the packages and create a **draft release**. Check the packages, then publish it manually on GitHub:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+- The version comes from the tag, so `tauri.conf.json` and other files need no changes. Tags with a suffix, such as `v0.2.0-beta.1`, are marked as pre-releases.
+- Output: macOS `.dmg` (Apple silicon / Intel), a Windows x64 installer and portable zip, and `SHA256SUMS.txt`. All packages include the WiFi backup agent.
+- Failed runs can be re-run from the Actions page; files with the same name in the draft are replaced. Published releases are never overwritten.
+- Packages are not signed with a developer certificate: on macOS, allow the first launch in System Settings → Privacy & Security; Windows may show a SmartScreen prompt.
+
 ## Cross-compile a portable Windows x64 build (macOS / Linux)
 
 ```bash

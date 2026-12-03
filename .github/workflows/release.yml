@@ -1,0 +1,199 @@
+# 推送版本 tag（如 v0.2.0、v0.2.0-beta.1）后打包 macOS / Windows 版本，并生成 GitHub Release 草稿。
+# - 版本号取自 tag，构建时覆盖 tauri.conf.json 中的 version，不修改仓库文件；
+# - Release 保持草稿状态，人工检查安装包后再公开；带 -beta.1 之类后缀的 tag 标记为预发布；
+# - 不使用缓存：tag 触发的缓存不能被其他 tag 复用，只会增加上传时间。
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+# 默认只读，仅 release 任务有写权限
+permissions:
+  contents: read
+
+# 同一 tag 的任务排队执行，避免同时修改同一个 Release
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # 校验 tag 并构建各平台共用的备份 agent（未提交到仓库，缺少时安装包没有 WiFi 加速备份）
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: 解析版本号
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          num='(0|[1-9][0-9]*)'
+          if [[ ! "$TAG" =~ ^v($num\.$num\.$num)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::tag「${TAG}」格式不正确，应为 v主版本.次版本.修订号，可加预发布后缀，如 v0.2.0 或 v0.2.0-beta.1"
+            exit 1
+          fi
+          version="${TAG#v}"
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 构建备份 agent
+        env:
+          BUILD_TOOLS: 36.0.0
+          PLATFORM: android-36
+        run: |
+          # build.sh 会选用最新的 SDK，而构建机上装有测试版；这里只提供固定的正式版，保证结果稳定
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk/build-tools" "$sdk/platforms"
+          for dir in "build-tools/$BUILD_TOOLS" "platforms/$PLATFORM"; do
+            if [ ! -d "$ANDROID_HOME/$dir" ]; then
+              echo "::error::构建机缺少 Android SDK 组件 ${dir}，请更新工作流中的版本"
+              exit 1
+            fi
+            ln -s "$ANDROID_HOME/$dir" "$sdk/$dir"
+          done
+          ANDROID_HOME="$sdk" ./agent/build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent
+          path: src-tauri/resources/mdroids-agent.jar
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: prepare
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-26, target: aarch64-apple-darwin, bundles: 'app,dmg' }
+          - { name: macos-x64, os: macos-26, target: x86_64-apple-darwin, bundles: 'app,dmg' }
+          # 不生成 MSI：它不支持 beta.1 这类预发布版本号
+          - { name: windows-x64, os: windows-2025, target: x86_64-pc-windows-msvc, bundles: nsis }
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      BUNDLES: ${{ matrix.bundles }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: 安装 Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add "$TARGET"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: agent
+          path: src-tauri/resources
+
+      - name: 安装前端依赖
+        run: npm ci
+
+      - name: 打包
+        env:
+          # 仅 macOS 使用："-" 为临时签名（ad-hoc）。没有 Apple 开发者证书时也必须签名，
+          # 否则下载后的应用会被系统提示「已损坏」；临时签名不能代替公证，首次打开仍需在系统设置中允许
+          APPLE_SIGNING_IDENTITY: '-'
+        run: |
+          test -s src-tauri/resources/mdroids-agent.jar
+          node -e 'require("fs").writeFileSync("release.conf.json", JSON.stringify({ version: process.env.VERSION }))'
+          # 末尾的 --locked 传给 cargo：严格使用 Cargo.lock 中的依赖版本
+          npm run tauri -- build --ci --config release.conf.json --target "$TARGET" --bundles "$BUNDLES" -- --locked
+
+      - name: 整理 macOS 安装包
+        if: runner.os == 'macOS'
+        run: |
+          bundle="src-tauri/target/$TARGET/release/bundle"
+          codesign --verify --deep --strict --verbose=2 "$bundle"/macos/*.app
+          mkdir -p out
+          cp "$bundle"/dmg/*.dmg out/
+
+      # 免安装版的目录结构与 scripts/build-windows-zip.sh 一致：exe 与 resources/ 同级
+      - name: 整理 Windows 安装包与免安装版
+        if: runner.os == 'Windows'
+        run: |
+          release="src-tauri/target/$TARGET/release"
+          product=$(node -p "require('./src-tauri/tauri.conf.json').productName")
+          stage="${product}_${VERSION}_windows_x64"
+          mkdir -p out "$stage/resources"
+          cp "$release"/bundle/nsis/*.exe out/
+          cp "$release/mdroids.exe" "$stage/$product.exe"
+          find src-tauri/resources -maxdepth 1 -type f ! -name README.md -exec cp {} "$stage/resources/" \;
+          7z a -tzip "out/$stage.zip" "$stage"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # 全部平台打包成功后才生成 Release，避免缺少安装包
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: out
+          merge-multiple: true
+
+      - name: 生成校验文件
+        working-directory: out
+        run: |
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" .
+          cat SHA256SUMS.txt
+
+      - name: 创建或更新 Release 草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          # 重新运行时只替换草稿中的文件；已公开的版本可能有人下载过，不允许覆盖
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::$TAG 已经公开发布，不会覆盖其中的文件，请使用新的 tag"
+              exit 1
+            fi
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" out/* --draft --verify-tag --title "$TAG" --generate-notes --prerelease="$PRERELEASE"
+          fi

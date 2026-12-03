@@ -71,6 +71,20 @@ npm run tauri build      # 打包
 
 首次启动后在「仪表盘」下载内置 platform-tools，或改用本机环境（PATH / ANDROID_HOME 中的 adb）。
 
+## 发布版本（GitHub Actions）
+
+推送版本 tag 后，[release.yml](.github/workflows/release.yml) 会自动打包并生成 **Release 草稿**，检查安装包后在 GitHub 上手动公开：
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+- 版本号取自 tag，无需修改 `tauri.conf.json` 等文件；`v0.2.0-beta.1` 这类带后缀的 tag 会标记为预发布。
+- 产物：macOS（Apple 芯片 / Intel）`.dmg`、Windows x64 安装程序与免安装 zip、`SHA256SUMS.txt`，均包含 WiFi 备份 agent。
+- 打包失败可在 Actions 页面重新运行，会替换草稿中的同名文件；已公开的版本不会被覆盖。
+- 安装包没有开发者证书签名：macOS 首次打开需在「系统设置 → 隐私与安全性」中允许，Windows 可能出现 SmartScreen 提示。
+
 ## 交叉编译 Windows x64 免安装版（macOS / Linux）
 
 ```bash

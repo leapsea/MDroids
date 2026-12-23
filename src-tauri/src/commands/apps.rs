@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
+use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::domain::{BatchResult, TaskAction};
 use crate::error::AppResult;
-use crate::services::apps::AppInfo;
+use crate::services::apps::{AppInfo, ExportProgress};
 use crate::state::AppState;
 
 #[tauri::command]
@@ -27,14 +28,22 @@ pub async fn install_apk(
     Ok(state.executor.run_batch(serials, TaskAction::InstallApk { path: apk_path }).await)
 }
 
+/// 导出 APK；进度经 `on_progress` 通道推送，只发给发起本次导出的调用方。
 #[tauri::command]
 pub async fn export_app(
     state: State<'_, AppState>,
     serial: String,
     package: String,
     dest_dir: String,
+    on_progress: Channel<ExportProgress>,
 ) -> AppResult<Vec<String>> {
-    state.apps.export(&serial, &package, &PathBuf::from(dest_dir)).await
+    state
+        .apps
+        .export(&serial, &package, &PathBuf::from(dest_dir), |p| {
+            // 窗口已关闭时推送会失败，不影响导出本身
+            let _ = on_progress.send(p);
+        })
+        .await
 }
 
 #[tauri::command]

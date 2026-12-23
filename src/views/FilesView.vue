@@ -4,6 +4,7 @@
  * 上传 / 新建文件夹 / 删除 / 下载 / 备份作用于全部所选设备的同一路径。
  * 多台下载时按设备分子目录保存，避免同名文件互相覆盖。
  * 下载以「设备 × 条目」为单位创建任务交给下载中心，触发后圆点飞入右上角图标，进度在下载中心查看。
+ * 可按类型（图片 / 视频 / 音频等）筛选文件，目录始终保留以便继续浏览；勾选框支持 Shift 范围选择。
  */
 import { computed, ref, watch } from 'vue'
 import { ask, open } from '@tauri-apps/plugin-dialog'
@@ -25,6 +26,8 @@ import { QUICK_DIRS, crumbsOf, joinPath, parentPath } from '../lib/remotePath'
 import { useTable } from '../composables/useTable'
 import { useFileDrop } from '../composables/useFileDrop'
 import { canDragOut, useDragOut } from '../composables/useDragOut'
+import { useRangeSelect } from '../composables/useRangeSelect'
+import { FILE_KINDS, fileKindOf, type FileKind } from '../lib/fileKind'
 
 const devices = useDevices()
 const sel = useDeviceSelection()
@@ -43,10 +46,21 @@ const showBackup = ref(false)
 
 const multi = computed(() => sel.active.length > 1)
 
+/** 类型筛选：null 为全部；切换目录时保留，便于在多个目录中查找同类文件 */
+const kind = ref<FileKind | null>(null)
+const kindLabel = computed(() => FILE_KINDS.find((k) => k.value === kind.value)?.label ?? '')
+/** 筛选后的条目：目录始终保留（否则无法进入子目录继续查找） */
+const shown = computed(() =>
+  kind.value ? entries.value.filter((e) => e.isDir || fileKindOf(e.name) === kind.value) : entries.value,
+)
+/** 筛选后的文件数，用于提示 */
+const shownFiles = computed(() => shown.value.filter((e) => !e.isDir).length)
+
 // 目录始终排在文件前面，排序只在各自分组内进行
 const table = useTable<RemoteEntry>(
   'files',
-  entries,
+  shown,
+  // 旧逻辑：不筛选，直接使用 entries
   [
     { key: 'check', label: '', width: 36, fixed: true },
     { key: 'name', label: '名称', width: 240, flex: true, sort: (e) => e.name },
@@ -57,6 +71,20 @@ const table = useTable<RemoteEntry>(
   { pin: (e) => (e.isDir ? 0 : 1) },
 )
 const crumbs = computed(() => crumbsOf(path.value))
+
+/** Shift 范围选择按当前显示顺序（排序、筛选后）计算 */
+const range = useRangeSelect(
+  checked,
+  () => table.sorted.map((e) => e.name),
+)
+
+/** 切换筛选：取消勾选被隐藏的条目，避免对看不见的文件执行下载、删除 */
+function setKind(k: FileKind | null) {
+  kind.value = k
+  const visible = new Set(shown.value.map((e) => e.name))
+  checked.value = new Set([...checked.value].filter((n) => visible.has(n)))
+  range.reset()
+}
 
 function full(name: string) {
   return joinPath(path.value, name)
@@ -77,6 +105,7 @@ async function load(p = path.value) {
     entries.value = await api.listDir(browseSerial.value, p)
     path.value = p
     checked.value = new Set()
+    range.reset()
   } catch (e) {
     toast.err(e)
   } finally {
@@ -99,11 +128,13 @@ function jump(e: Event) {
   el.value = ''
 }
 
+/* 旧逻辑：只能逐项切换，已由 range.click 取代（支持 Shift 范围选择）
 function toggle(name: string) {
   const s = new Set(checked.value)
   s.has(name) ? s.delete(name) : s.add(name)
   checked.value = s
 }
+*/
 
 /** 多台下载的设备子文件夹名：<设备名>-<序列号>，去掉文件系统非法字符（按钮下载与拖出共用） */
 function deviceFolder(serial: string) {
@@ -307,6 +338,29 @@ watch(
       <button class="btn-ghost" @click="load()">刷新</button>
     </div>
 
+    <!-- 类型筛选：单选，再次点击当前项不变；目录始终显示 -->
+    <div class="mb-3 flex flex-wrap items-center gap-2 text-sm">
+      <div class="flex flex-wrap rounded-md bg-zinc-800/70 p-0.5" role="radiogroup" aria-label="文件类型">
+        <button
+          v-for="k in [{ value: null, label: '全部' }, ...FILE_KINDS]"
+          :key="k.value ?? 'all'"
+          type="button"
+          role="radio"
+          :aria-checked="kind === k.value"
+          class="shrink-0 rounded px-2.5 py-1 text-xs whitespace-nowrap text-zinc-400 transition-colors hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-emerald-500 focus-visible:outline-none active:opacity-80 disabled:cursor-not-allowed disabled:opacity-40"
+          :class="{ '!bg-zinc-950 !text-zinc-50 shadow-sm': kind === k.value }"
+          :disabled="loading"
+          @click="setKind(k.value)"
+        >
+          {{ k.label }}
+        </button>
+      </div>
+      <span v-if="kind && !loading" class="text-xs text-zinc-500">
+        {{ kindLabel }} {{ shownFiles }} 个，文件夹仍会显示
+      </span>
+      <span class="ml-auto text-xs text-zinc-500">按住 Shift 点击勾选框可连续多选</span>
+    </div>
+
     <p v-if="multi" class="mb-3 text-xs text-amber-300">
       列表来自「{{ sel.nameOf(browseSerial) }}」；上传、新建、删除、下载、备份将作用于全部 {{ sel.active.length }} 台设备的相同路径。
     </p>
@@ -326,13 +380,16 @@ watch(
             <td colspan="5" class="py-10 text-center text-zinc-500">加载中…</td>
           </tr>
           <tr v-for="e in table.sorted" v-else :key="e.name" class="hover:bg-zinc-900">
-            <td>
+            <!-- 复选框列仅 36px：去掉右内边距和默认外边距，否则复选框溢出后显示省略号 -->
+            <td class="!pr-0">
               <input
                 type="checkbox"
-                class="accent-emerald-500"
+                class="m-0 align-middle accent-emerald-500"
                 :checked="checked.has(e.name)"
-                @change="toggle(e.name)"
+                :aria-label="`选择 ${e.name}`"
+                @click="range.click(e.name, $event)"
               />
+              <!-- 旧逻辑：@change="toggle(e.name)"，change 事件拿不到 Shift 状态 -->
             </td>
             <td>
               <button
@@ -358,6 +415,9 @@ watch(
           </tr>
           <tr v-if="!loading && !entries.length">
             <td colspan="5" class="py-10 text-center text-zinc-500">空目录或无权限读取</td>
+          </tr>
+          <tr v-else-if="!loading && !shown.length">
+            <td colspan="5" class="py-10 text-center text-zinc-500">当前目录没有{{ kindLabel }}文件</td>
           </tr>
         </tbody>
       </table>

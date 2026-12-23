@@ -10,10 +10,12 @@ import { ask, open } from '@tauri-apps/plugin-dialog'
 import PageHeader from '../components/PageHeader.vue'
 import DeviceBar from '../components/DeviceBar.vue'
 import TableHead from '../components/TableHead.vue'
+import ProgressButton from '../components/ProgressButton.vue'
 import { api, type AppInfo, type TaskAction } from '../api'
 import { useDevices } from '../stores/devices'
 import { useDeviceSelection } from '../stores/selection'
 import { useToast } from '../stores/toast'
+import { useAppExports } from '../stores/appExports'
 import { runBatch, summarize } from '../lib/batch'
 import { useTable, type Column } from '../composables/useTable'
 
@@ -27,12 +29,15 @@ interface AppRow extends AppInfo {
 const devices = useDevices()
 const sel = useDeviceSelection()
 const toast = useToast()
+const appExports = useAppExports()
 
 const rows = ref<AppRow[]>([])
 const includeSystem = ref(false)
 const keyword = ref('')
 const loading = ref(false)
 const busyPkg = ref<string | null>(null)
+/** 该应用有操作或导出正在进行，行内按钮全部禁用 */
+const rowBusy = (a: AppRow) => busyPkg.value === a.package || appExports.isRunning(a.package)
 
 const multi = computed(() => sel.active.length > 1)
 const shown = computed(() => {
@@ -137,6 +142,8 @@ async function toggleFreeze(a: AppRow) {
 async function exportApk(a: AppRow) {
   const dir = await open({ directory: true, title: '选择导出目录' })
   if (typeof dir !== 'string') return
+  await appExports.run(a.serials[0], a.package, dir)
+  /* 旧逻辑：只禁用按钮，没有进度；状态已移到 stores/appExports
   busyPkg.value = a.package
   try {
     const files = await api.exportApp(a.serials[0], a.package, dir)
@@ -146,6 +153,7 @@ async function exportApk(a: AppRow) {
   } finally {
     busyPkg.value = null
   }
+  */
 }
 
 async function install() {
@@ -214,14 +222,14 @@ watch([() => sel.active.join(','), includeSystem], load, { immediate: true })
                 <div class="flex justify-end gap-1.5">
                   <button
                     class="btn-ghost !px-2 !py-1 text-xs"
-                    :disabled="busyPkg === a.package"
+                    :disabled="rowBusy(a)"
                     @click="runAction(a, 'launchApp')"
                   >
                     启动
                   </button>
                   <button
                     class="btn-ghost !px-2 !py-1 text-xs"
-                    :disabled="busyPkg === a.package"
+                    :disabled="rowBusy(a)"
                     @click="runAction(a, 'stopApp')"
                   >
                     停止
@@ -230,15 +238,22 @@ watch([() => sel.active.join(','), includeSystem], load, { immediate: true })
                     v-if="a.system"
                     class="btn-ghost !px-2 !py-1 text-xs"
                     :class="{ '!text-amber-300': !allFrozen(a) }"
-                    :disabled="busyPkg === a.package"
+                    :disabled="rowBusy(a)"
                     @click="toggleFreeze(a)"
                   >
                     {{ allFrozen(a) ? '解冻' : '冻结' }}
                   </button>
-                  <button class="btn-ghost !px-2 !py-1 text-xs" :disabled="busyPkg === a.package" @click="exportApk(a)">
+                  <ProgressButton
+                    class="btn-ghost !px-2 !py-1 text-xs"
+                    :loading="appExports.isRunning(a.package)"
+                    :progress="appExports.items[a.package]?.progress ?? null"
+                    :done="appExports.items[a.package]?.status === 'done'"
+                    :disabled="rowBusy(a)"
+                    @click="exportApk(a)"
+                  >
                     导出
-                  </button>
-                  <button class="btn-danger !px-2 !py-1 text-xs" :disabled="busyPkg === a.package" @click="uninstall(a)">
+                  </ProgressButton>
+                  <button class="btn-danger !px-2 !py-1 text-xs" :disabled="rowBusy(a)" @click="uninstall(a)">
                     卸载
                   </button>
                 </div>

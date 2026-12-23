@@ -3,11 +3,12 @@
  * 下载中心：页头右上角的图标 + 任务列表弹层。
  * - 图标外圈显示进行中任务的整体进度，右上角角标为进行中任务数；
  * - 作为「飞入动画」的落点注册到 useFlyToDownloads；
- * - 点击展开任务列表，点击外部或按 Esc 关闭。
+ * - 点击展开任务列表，点击外部或按 Esc 关闭；
+ * - 列表分两组：进行中在上，按执行顺序从上到下（下载中在最上面）；已结束在下（最近结束的在前）。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import DownloadTaskItem from './DownloadTaskItem.vue'
-import { useDownloads } from '../stores/downloads'
+import { isTerminal, useDownloads, type DownloadTask } from '../stores/downloads'
 import { useFlyToDownloads } from '../composables/useFlyToDownloads'
 import { fmtBytes } from '../lib/format'
 
@@ -23,6 +24,20 @@ const RING = 2 * Math.PI * 15
 const ringOffset = computed(() => RING * (1 - (downloads.overall ?? 0)))
 const busy = computed(() => downloads.active.length > 0)
 const finishedCount = computed(() => downloads.tasks.length - downloads.active.length)
+
+/** 进行中分组内的先后：正在传输 / 统计中 → 排队中 */
+const activeRank = (t: DownloadTask) => (t.status === 'queued' ? 1 : 0)
+/**
+ * 进行中的任务按执行顺序从上到下排列：store 中新任务在前，反转即为创建顺序，
+ * 与实际下载顺序一致（同一设备按创建顺序依次下载），正在下载的始终在最上面
+ */
+const activeTasks = computed(() => [...downloads.active].reverse().sort((a, b) => activeRank(a) - activeRank(b)))
+// 旧逻辑：同级保持 store 顺序（新任务在前），排队任务显示为从下往上依次开始
+// const activeTasks = computed(() => [...downloads.active].sort((a, b) => activeRank(a) - activeRank(b)))
+/** 已结束（完成 / 失败 / 已取消）的任务，最近结束的在前 */
+const finishedTasks = computed(() =>
+  downloads.tasks.filter((t) => isTerminal(t.status)).sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0)),
+)
 
 function onDocDown(e: MouseEvent) {
   if (open.value && root.value && !root.value.contains(e.target as Node)) open.value = false
@@ -123,9 +138,28 @@ onUnmounted(() => {
             清除已结束
           </button>
         </div>
+        <!-- 任务结束时移到下方分组，用位移动画过渡，避免列表突然跳动 -->
+        <TransitionGroup
+          v-if="downloads.tasks.length"
+          tag="ul"
+          move-class="transition-transform duration-300 ease-out"
+          class="min-h-0 flex-1 divide-y divide-zinc-800/60 overflow-auto"
+        >
+          <DownloadTaskItem v-for="t in activeTasks" :key="t.id" :task="t" />
+          <li
+            v-if="activeTasks.length && finishedTasks.length"
+            key="finished-header"
+            class="bg-zinc-950/40 px-4 py-1 text-xs text-zinc-500"
+          >
+            已结束 {{ finishedTasks.length }}
+          </li>
+          <DownloadTaskItem v-for="t in finishedTasks" :key="t.id" :task="t" />
+        </TransitionGroup>
+        <!-- 旧逻辑：按创建时间排列，已完成的任务会夹在下载中的任务之间
         <ul v-if="downloads.tasks.length" class="min-h-0 flex-1 divide-y divide-zinc-800/60 overflow-auto">
           <DownloadTaskItem v-for="t in downloads.tasks" :key="t.id" :task="t" />
         </ul>
+        -->
         <div v-else class="px-4 py-10 text-center text-sm text-zinc-500">
           暂无下载任务
           <p class="mt-1 text-xs text-zinc-600">在「文件管理」中下载的文件会显示在这里</p>

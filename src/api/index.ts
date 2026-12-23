@@ -64,6 +64,12 @@ export interface DeviceView {
   lastSeen: number | null
 }
 
+/** 导出 APK 的进度（字节） */
+export interface ExportProgress {
+  bytes: number
+  total: number | null
+}
+
 export interface AppInfo {
   package: string
   apkPath: string
@@ -306,8 +312,9 @@ export const api = {
   listApps: (serial: string, includeSystem: boolean) => invoke<AppInfo[]>('list_apps', { serial, includeSystem }),
   uninstallApp: (serial: string, pkg: string) => invoke<string>('uninstall_app', { serial, package: pkg }),
   installApk: (serials: string[], apkPath: string) => invoke<BatchResult[]>('install_apk', { serials, apkPath }),
-  exportApp: (serial: string, pkg: string, destDir: string) =>
-    invoke<string[]>('export_app', { serial, package: pkg, destDir }),
+  /** onProgress：导出进度；total 为 null 表示拿不到安装包大小 */
+  exportApp: (serial: string, pkg: string, destDir: string, onProgress: (p: ExportProgress) => void) =>
+    invoke<string[]>('export_app', { serial, package: pkg, destDir, onProgress: new Channel(onProgress) }),
   launchApp: (serial: string, pkg: string, activity?: string) =>
     invoke<string>('launch_app', { serial, package: pkg, activity }),
   /** launcher：留空时自动使用的桌面入口，为 null 表示必须指定 Activity */

@@ -78,7 +78,27 @@ pub fn candidates(
 /// - 已连接，或只有 USB 在线（可以选择无线连接）；
 /// - 序列号相同但另一台正在线（出厂序列号重复的不同设备）；
 /// - 需要重新授权（`needs_auth`）：自动连接无法完成，要由用户处理；
+/// - 自动连接失败过（`failing`，按设备 uid）：例如只用 USB 连过、从未配对无线调试的手机，
+///   或配对已被撤销。无线调试会静默拒绝未配对的电脑，错误里没有授权字样，只能按失败判断，
+///   需要显示出来，让用户点「连接」后转入配对；
 /// - 配对广播。
+pub fn hide_known(
+    items: Vec<Discovered>,
+    known: &[KnownDevice],
+    online: &HashSet<String>,
+    needs_auth: &HashSet<String>,
+    failing: &HashSet<String>,
+) -> Vec<Discovered> {
+    items
+        .into_iter()
+        .filter(|d| {
+            d.connected
+                || needs_auth.contains(&d.addr())
+                || known_of(d, known).map_or(true, |k| online.contains(&k.uid) || failing.contains(&k.uid))
+        })
+        .collect()
+}
+/* 旧逻辑：连接过就隐藏，只用 USB 连过的手机开启无线调试后，因未配对连不上，却在发现列表中看不到
 pub fn hide_known(
     items: Vec<Discovered>,
     known: &[KnownDevice],
@@ -94,6 +114,7 @@ pub fn hide_known(
         })
         .collect()
 }
+*/
 
 /// adb 的错误是否表示设备没有授权这台电脑
 pub fn is_auth_error(msg: &str) -> bool {
@@ -163,6 +184,11 @@ impl AutoConnectState {
 
     pub fn needs_auth(&self) -> &HashSet<String> {
         &self.needs_auth
+    }
+
+    /// 自动连接至少失败过一次、仍未上线的设备 uid
+    pub fn failing(&self) -> HashSet<String> {
+        self.devices.iter().filter(|(_, r)| r.fails > 0).map(|(uid, _)| uid.clone()).collect()
     }
 }
 
@@ -253,7 +279,7 @@ mod tests {
         let online = HashSet::from([TV.to_string()]);
         let auth = HashSet::from([TV_ADDR.to_string()]);
         let show = |items: Vec<Discovered>, known: &[KnownDevice], on: &HashSet<String>, auth: &HashSet<String>| {
-            hide_known(items, known, on, auth).len()
+            hide_known(items, known, on, auth, &HashSet::new()).len()
         };
         assert_eq!(show(vec![tv("192.168.50.99")], &k, &none, &none), 0, "连接过但未连接");
         assert_eq!(show(vec![tv("192.168.50.99")], &[], &none, &none), 1, "新设备");
@@ -263,6 +289,26 @@ mod tests {
         let mut connected = tv("192.168.50.99");
         connected.connected = true;
         assert_eq!(show(vec![connected], &k, &none, &none), 1, "已连接");
+    }
+
+    #[test]
+    fn discovery_shows_known_device_after_auto_connect_fails() {
+        // 问题场景：手机只用 USB 连过，开启无线调试但未配对，自动连接一直失败
+        const PHONE: &str = "67e65ee2";
+        let k = [known(PHONE, PHONE)];
+        let tls = || vec![item("adb-67e65ee2-tJPvkx", "connect", "192.168.50.165", 41899)];
+        let none = HashSet::new();
+        let c = || vec![Candidate { uid: PHONE.into(), addrs: vec!["192.168.50.165:41899".into()] }];
+        let mut st = AutoConnectState::default();
+        let t0 = Instant::now();
+        st.take_due(c(), t0);
+        assert_eq!(st.take_due(c(), t0 + GRACE).len(), 1);
+        assert_eq!(hide_known(tls(), &k, &none, &none, &st.failing()).len(), 0, "首次自动连接未结束前隐藏");
+        st.finish(PHONE, false, t0 + GRACE);
+        assert_eq!(hide_known(tls(), &k, &none, &none, &st.failing()).len(), 1, "失败后显示");
+        // 上线后清除失败记录，再次离线时重新先由自动连接处理
+        st.take_due(Vec::new(), t0 + GRACE);
+        assert!(st.failing().is_empty());
     }
 
     #[test]

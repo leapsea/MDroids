@@ -1,6 +1,6 @@
 //! mDNS 设备发现：自行浏览 Android 无线调试广播（_adb-tls-connect / _adb-tls-pairing / _adb），
 //! 并合并 adb server 自带的 mdns 结果，标出哪些尚未连接。
-//! 连接过的设备由后台循环自动连接（规则见 [`super::autoconnect`]），不在列表中显示为未连接。
+//! 连接过的设备由后台循环自动连接（规则见 [`super::autoconnect`]），自动连接失败前不在列表中显示为未连接。
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -273,18 +273,21 @@ impl DiscoveryService {
         *self.daemon.lock().expect("daemon lock") = Some(daemon);
     }
 
-    /// 供界面展示的发现列表：合并同一设备，并隐藏连接过但未连接的设备
+    /// 供界面展示的发现列表：合并同一设备，并隐藏连接过、正由自动连接处理的设备（自动连接失败后重新显示）
     pub async fn list(&self) -> AppResult<Vec<Discovered>> {
         let items = self.collect().await;
         let known = self.devices.known_devices()?;
         let conns = self.devices.connections().await;
         let online = autoconnect::online_ids(&items, &conns);
         // 自动连接时授权失败，或 adb 当前标记为未授权的地址
-        let mut needs_auth = self.auto.lock().expect("auto lock").needs_auth().clone();
+        let (mut needs_auth, failing) = {
+            let auto = self.auto.lock().expect("auto lock");
+            (auto.needs_auth().clone(), auto.failing())
+        };
         let states = self.devices.tracked_states().await;
         needs_auth.extend(states.into_iter().filter(|(_, st)| st == "unauthorized").map(|(serial, _)| serial));
 
-        let mut out = autoconnect::hide_known(merge_connected(items, &conns), &known, &online, &needs_auth);
+        let mut out = autoconnect::hide_known(merge_connected(items, &conns), &known, &online, &needs_auth, &failing);
         // 历史实现：逐条比对地址 / 实例名，同一设备另一端口的广播仍显示为未连接；已由 merge_connected 取代
         // let online = self.devices.connected_serials().await;
         // let mut out: Vec<Discovered> = map

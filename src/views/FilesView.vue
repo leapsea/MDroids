@@ -9,6 +9,7 @@
 import { computed, ref, watch } from 'vue'
 import { ask, open } from '@tauri-apps/plugin-dialog'
 import PageHeader from '../components/PageHeader.vue'
+import ProgressButton from '../components/ProgressButton.vue'
 import DeviceBar from '../components/DeviceBar.vue'
 import Modal from '../components/Modal.vue'
 import BackupDialog from '../components/BackupDialog.vue'
@@ -224,17 +225,34 @@ const dragOut = useDragOut<RemoteEntry>(async (entry) => {
 
 /** 上传进行中：按钮与拖放共用，避免对同一设备并发 sync */
 const uploading = ref(false)
+/** 整批上传的完成比例 0–1 */
+const uploadProgress = ref(0)
 
 /**
- * 上传本地文件到当前目录（按钮选择与拖放共用）。
+ * 上传本地文件到当前目录（按钮选择与拖放共用）；拖放可带入文件夹。
  * 目标目录在开始时固定，上传期间切换目录不影响落点；结束时仍停留在该目录才刷新列表。
  */
 async function uploadPaths(list: string[]) {
   if (uploading.value || !list.length) return
   const dest = path.value
   uploading.value = true
+  uploadProgress.value = 0
+  // 每台设备的每个文件记一份进度，整批按拖入项数等权平均（前端拿不到本地文件大小）
+  const jobs = sel.active.length * list.length
+  const ratios = new Map<string, number>()
+  let sum = 0
+  const update = (key: string, ratio: number) => {
+    sum += ratio - (ratios.get(key) ?? 0)
+    ratios.set(key, ratio)
+    uploadProgress.value = sum / jobs
+  }
   try {
-    await eachDevice(`上传 ${list.length} 个文件`, list, (s, f) => api.pushFile(s, f, dest))
+    await eachDevice(`上传 ${list.length} 项`, list, async (s, f) => {
+      const key = `${s}\n${f}`
+      // 数据写完后还需等设备确认，确认前最多记 99%
+      await api.pushFile(s, f, dest, (p) => update(key, p.total ? Math.min(p.bytes / p.total, 0.99) : 0))
+      update(key, 1)
+    })
   } finally {
     uploading.value = false
   }
@@ -296,9 +314,21 @@ watch(
 
 <template>
   <PageHeader title="文件管理" :sub="sel.active.length ? `${sel.active.length} 台设备` : '请选择设备'">
+    <ProgressButton
+      class="btn-ghost min-w-16"
+      :loading="uploading"
+      :progress="uploadProgress"
+      :disabled="!browseSerial"
+      title="也可以把文件直接拖入窗口上传"
+      @click="upload"
+    >
+      上传
+    </ProgressButton>
+    <!-- 历史实现：仅以文字提示上传中，没有进度
     <button class="btn-ghost" :disabled="!browseSerial || uploading" title="也可以把文件直接拖入窗口上传" @click="upload">
       {{ uploading ? '上传中…' : '上传' }}
     </button>
+    -->
     <button class="btn-ghost" :disabled="!browseSerial" @click="showMkdir = true">新建文件夹</button>
     <button class="btn-primary" :disabled="!browseSerial" @click="showBackup = true">
       备份{{ checked.size ? `选中 ${checked.size} 项` : '当前目录' }}

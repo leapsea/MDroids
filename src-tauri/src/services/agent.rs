@@ -29,7 +29,7 @@ pub async fn push_if_changed(adb: &AdbClient, serial: &str, local: &Path, remote
         return Ok(());
     }
     let mut f = tokio::fs::File::open(local).await?;
-    sync.push(&mut f, remote, 0o644, chrono::Utc::now().timestamp() as u32).await?;
+    sync.push(&mut f, remote, 0o644, chrono::Utc::now().timestamp() as u32, |_| {}).await?;
     sync.quit().await;
     Ok(())
 }

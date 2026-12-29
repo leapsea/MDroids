@@ -92,7 +92,7 @@ impl AppService {
         let remote = format!("/data/local/tmp/mdroids_{}.apk", rand::random::<u32>());
         let mut file = tokio::fs::File::open(apk).await?;
         let mut sync = self.adb.sync(serial).await?;
-        sync.push(&mut file, &remote, 0o644, chrono::Utc::now().timestamp() as u32).await?;
+        sync.push(&mut file, &remote, 0o644, chrono::Utc::now().timestamp() as u32, |_| {}).await?;
         sync.quit().await;
         let res =
             with_timeout(300, "pm install", self.adb.shell(serial, &format!("pm install -r -g {}", sh_quote(&remote))))

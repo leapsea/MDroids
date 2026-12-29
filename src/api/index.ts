@@ -333,8 +333,9 @@ export const api = {
   startFileDrag: (entries: DragEntry[]) => invoke<boolean>('start_file_drag', { entries }),
   cancelDownload: (taskId: string) => invoke<void>('cancel_download', { taskId }),
   revealDownload: (taskId: string) => invoke<void>('reveal_download', { taskId }),
-  pushFile: (serial: string, localPath: string, remoteDir: string) =>
-    invoke<string>('push_file', { serial, localPath, remoteDir }),
+  /** onProgress：当前文件的上传进度；空文件的 total 为 null */
+  pushFile: (serial: string, localPath: string, remoteDir: string, onProgress: (p: ExportProgress) => void) =>
+    invoke<string>('push_file', { serial, localPath, remoteDir, onProgress: new Channel(onProgress) }),
   deletePath: (serial: string, path: string) => invoke<void>('delete_path', { serial, path }),
   makeDir: (serial: string, path: string) => invoke<void>('make_dir', { serial, path }),
   startBackup: (serials: string[], paths: string[], useAgent: boolean) =>

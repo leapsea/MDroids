@@ -147,9 +147,11 @@ impl SyncConn {
         Ok(total)
     }
 
-    pub async fn push<R>(&mut self, r: &mut R, remote: &str, mode: u32, mtime: u32) -> AppResult<u64>
+    /// `on_bytes` 在每个数据块写出后回调本次写出的字节数，用于上报进度。
+    pub async fn push<R, F>(&mut self, r: &mut R, remote: &str, mode: u32, mtime: u32, mut on_bytes: F) -> AppResult<u64>
     where
         R: AsyncRead + Unpin,
+        F: FnMut(u64),
     {
         let header = format!("{remote},{mode}");
         self.send(b"SEND", header.as_bytes()).await?;
@@ -162,6 +164,7 @@ impl SyncConn {
             }
             self.send(b"DATA", &buf[..n]).await?;
             total += n as u64;
+            on_bytes(n as u64);
         }
         let mut done = Vec::with_capacity(8);
         done.extend_from_slice(b"DONE");

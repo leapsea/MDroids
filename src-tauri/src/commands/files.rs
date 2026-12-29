@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
+use tauri::ipc::Channel;
 use tauri::State;
 
 use crate::adb::sync::RemoteEntry;
 use crate::error::{AppError, AppResult};
+use crate::services::apps::ExportProgress;
 use crate::services::files::DragEntry;
 use crate::state::AppState;
 use crate::toolchain::scrcpy_server::agent_jar_path;
@@ -77,8 +79,15 @@ pub async fn push_file(
     serial: String,
     local_path: String,
     remote_dir: String,
+    on_progress: Channel<ExportProgress>,
 ) -> AppResult<String> {
-    state.files.push(&serial, &PathBuf::from(local_path), &remote_dir).await
+    state
+        .files
+        .push(&serial, &PathBuf::from(local_path), &remote_dir, |p| {
+            // 窗口已关闭时推送会失败，不影响上传本身
+            let _ = on_progress.send(p);
+        })
+        .await
 }
 
 #[tauri::command]

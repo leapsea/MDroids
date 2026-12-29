@@ -14,6 +14,8 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use super::agent;
+// 上传与应用导出的进度结构一致（已传字节 / 总字节），直接复用
+use super::apps::ExportProgress as TransferProgress;
 use super::devices::DeviceService;
 use super::file_drag::{Completion, PromiseSpec, WriteError};
 use super::filetimes;
@@ -557,17 +559,48 @@ impl FileService {
     //     Ok(target.display().to_string())
     // }
 
-    pub async fn push(&self, serial: &str, local: &Path, remote_dir: &str) -> AppResult<String> {
+    /// 上传文件或文件夹到远端目录，返回远端路径。
+    /// 文件夹按原结构递归写入，远端同名目录合并、同名文件覆盖。
+    /// `on_progress` 以整个上传项的字节数为总量，按固定间隔节流回调，开始与传输完毕时各回调一次。
+    pub async fn push<F>(&self, serial: &str, local: &Path, remote_dir: &str, mut on_progress: F) -> AppResult<String>
+    where
+        F: FnMut(TransferProgress) + Send,
+    {
         let name = local.file_name().and_then(|n| n.to_str()).ok_or_else(|| AppError::msg("无效的本地文件"))?;
-        // 拖放可能带入文件夹：单文件 SEND 无法处理目录，在建立 sync 会话前给出明确提示
-        if tokio::fs::metadata(local).await?.is_dir() {
-            return Err(AppError::msg(format!("「{name}」是文件夹，目前只支持上传文件")));
-        }
+        // 历史实现：拒绝文件夹
+        // if tokio::fs::metadata(local).await?.is_dir() {
+        //     return Err(AppError::msg(format!("「{name}」是文件夹，目前只支持上传文件")));
+        // }
         let remote = join_remote(remote_dir, name);
-        let mut file = tokio::fs::File::open(local).await?;
+        // 先扫描完整清单再建立会话：总量可知，且本地读取错误在写设备前暴露
+        let plan = plan_upload(local, &remote).await?;
+        // 全部为空文件时没有可计算的比例，总量按未知处理
+        let total = Some(plan.files.iter().map(|f| f.size).sum::<u64>()).filter(|n| *n > 0);
+        let mut bytes = 0u64;
+        let mut last_emit = std::time::Instant::now();
+        on_progress(TransferProgress { bytes, total });
+        // 同一会话顺序发送全部文件，SEND 会自动创建缺失的父目录
         let mut sync = self.adb.sync(serial).await?;
-        sync.push(&mut file, &remote, 0o644, chrono::Utc::now().timestamp() as u32).await?;
+        for f in &plan.files {
+            let mut file = tokio::fs::File::open(&f.local).await?;
+            sync.push(&mut file, &f.remote, 0o644, chrono::Utc::now().timestamp() as u32, |n| {
+                bytes += n;
+                if last_emit.elapsed() >= DOWNLOAD_EMIT_INTERVAL {
+                    last_emit = std::time::Instant::now();
+                    on_progress(TransferProgress { bytes, total });
+                }
+            })
+            .await?;
+        }
         sync.quit().await;
+        // sync 协议无法表达空目录，需单独创建
+        for dir in &plan.empty_dirs {
+            let out = self.adb.shell(serial, &format!("mkdir -p {} 2>&1", sh_quote(dir))).await?;
+            if !out.trim().is_empty() {
+                return Err(AppError::Adb(out.trim().to_string()));
+            }
+        }
+        on_progress(TransferProgress { bytes, total });
         Ok(remote)
     }
 
@@ -764,6 +797,60 @@ impl FileService {
     }
 }
 
+/// 待上传的单个本地文件
+struct UploadFile {
+    local: PathBuf,
+    remote: String,
+    size: u64,
+}
+
+/// 上传清单：文件列表与需要单独创建的远端空目录
+#[derive(Default)]
+struct UploadPlan {
+    files: Vec<UploadFile>,
+    empty_dirs: Vec<String>,
+}
+
+/// 展开本地上传项。指向文件的符号链接按目标内容上传；
+/// 目录内指向目录的符号链接、失效链接与特殊文件会跳过，避免循环遍历。
+async fn plan_upload(local: &Path, remote: &str) -> AppResult<UploadPlan> {
+    let mut plan = UploadPlan::default();
+    let meta = tokio::fs::metadata(local).await?;
+    if !meta.is_dir() {
+        plan.files.push(UploadFile { local: local.to_path_buf(), remote: remote.to_string(), size: meta.len() });
+        return Ok(plan);
+    }
+    let mut stack = vec![(local.to_path_buf(), remote.to_string())];
+    while let Some((dir, remote_dir)) = stack.pop() {
+        let mut entries = tokio::fs::read_dir(&dir).await?;
+        let mut empty = true;
+        while let Some(entry) = entries.next_entry().await? {
+            let path = entry.path();
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|n| AppError::msg(format!("文件名无法识别：{}", n.to_string_lossy())))?;
+            let target = join_remote(&remote_dir, &name);
+            let kind = entry.file_type().await?;
+            if kind.is_dir() {
+                stack.push((path, target));
+            } else {
+                match tokio::fs::metadata(&path).await {
+                    Ok(m) if m.is_file() => plan.files.push(UploadFile { local: path, remote: target, size: m.len() }),
+                    // 普通文件读取失败需要报错；失效链接与特殊文件跳过
+                    Err(e) if !kind.is_symlink() => return Err(e.into()),
+                    _ => continue,
+                }
+            }
+            empty = false;
+        }
+        if empty {
+            plan.empty_dirs.push(remote_dir);
+        }
+    }
+    Ok(plan)
+}
+
 pub fn join_remote(dir: &str, name: &str) -> String {
     if dir.ends_with('/') {
         format!("{dir}{name}")
@@ -795,6 +882,24 @@ mod tests {
         assert!(!is_occupied(&root.join("zero")));
         assert!(is_occupied(&root.join("data")));
         assert!(is_occupied(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 文件夹上传保留层级，空目录单独记录，指向目录的链接不展开
+    #[tokio::test]
+    async fn plan_upload_keeps_structure() {
+        let root = std::env::temp_dir().join(format!("mdroids-upload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::write(root.join("a/b/data"), "xyz").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, root.join("loop")).unwrap();
+
+        let plan = plan_upload(&root, "/sdcard/up").await.unwrap();
+        let files: Vec<_> = plan.files.iter().map(|f| (f.remote.as_str(), f.size)).collect();
+        assert_eq!(files, [("/sdcard/up/a/b/data", 3)]);
+        assert_eq!(plan.empty_dirs, ["/sdcard/up/empty"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

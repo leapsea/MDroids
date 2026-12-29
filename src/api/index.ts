@@ -87,6 +87,17 @@ export interface RemoteEntry {
   isLink: boolean
 }
 
+/** 单个上传项（文件或文件夹）的进度 */
+export interface UploadProgress {
+  bytes: number
+  /** 全部为空文件时为 null */
+  total: number | null
+  isDir: boolean
+  files: number
+  totalFiles: number
+  current: string
+}
+
 /** 下载任务进度（后端 download:progress 事件） */
 export interface DownloadProgress {
   taskId: string
@@ -333,9 +344,18 @@ export const api = {
   startFileDrag: (entries: DragEntry[]) => invoke<boolean>('start_file_drag', { entries }),
   cancelDownload: (taskId: string) => invoke<void>('cancel_download', { taskId }),
   revealDownload: (taskId: string) => invoke<void>('reveal_download', { taskId }),
-  /** onProgress：当前文件的上传进度；空文件的 total 为 null */
-  pushFile: (serial: string, localPath: string, remoteDir: string, onProgress: (p: ExportProgress) => void) =>
-    invoke<string>('push_file', { serial, localPath, remoteDir, onProgress: new Channel(onProgress) }),
+  /** 上传文件或文件夹；携带 taskId 时可用 cancelDownload 取消 */
+  pushFile: (
+    serial: string,
+    localPath: string,
+    remoteDir: string,
+    taskId: string,
+    onProgress: (p: UploadProgress) => void,
+  ) =>
+    invoke<string>('push_file', { serial, localPath, remoteDir, taskId, onProgress: new Channel(onProgress) }),
+  /** 原目录内重命名；目标名称已存在时报错，不覆盖 */
+  renamePath: (serial: string, path: string, newName: string) =>
+    invoke<void>('rename_path', { serial, path, newName }),
   deletePath: (serial: string, path: string) => invoke<void>('delete_path', { serial, path }),
   makeDir: (serial: string, path: string) => invoke<void>('make_dir', { serial, path }),
   startBackup: (serials: string[], paths: string[], useAgent: boolean) =>

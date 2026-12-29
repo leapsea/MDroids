@@ -1,13 +1,17 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
-import { api, errText, type DownloadCreated, type DownloadProgress } from '../api'
+import { api, errText, type DownloadCreated, type DownloadProgress, type UploadProgress } from '../api'
 
 /** queued：已创建、等待同设备前序任务完成；其余状态与后端一致 */
 export type DownloadStatus = 'queued' | DownloadProgress['status']
 
 export interface DownloadTask {
   id: string
+  /** 传输方向；上传任务的 localDir / dest 为设备上的目标目录 */
+  kind: 'download' | 'upload'
+  /** 上传源的本地绝对路径；下载任务为空串 */
+  localPath: string
   serial: string
   remote: string
   /** 远端文件 / 目录名，用于列表标题 */
@@ -42,6 +46,12 @@ export interface DownloadSpec {
   localDir: string
 }
 
+export interface UploadSpec {
+  serial: string
+  localPath: string
+  remoteDir: string
+}
+
 const SPEED_WINDOW_MS = 3000
 /** 进度事件可能停顿（大文件握手、目录统计），定时补采样让速度自然衰减而不是停在旧值 */
 const SPEED_TICK_MS = 1000
@@ -50,7 +60,7 @@ const TERMINAL: DownloadStatus[] = ['done', 'failed', 'cancelled']
 export const isTerminal = (s: DownloadStatus) => TERMINAL.includes(s)
 
 /**
- * 全局下载任务中心，任务有两个来源：
+ * 全局传输任务中心。上传任务由前端创建并执行，进度经命令的 Channel 返回；下载任务有两个来源：
  * - 按钮下载：前端创建（queued），执行时把 taskId 交给后端，最终状态以命令返回值为准（事件与返回值到达顺序不保证）；
  * - 拖出下载：松手后由后端创建并执行，经 download:created 加入列表，最终状态以进度事件为准。
  * 两者的进度都经 download:progress 推送。
@@ -120,6 +130,8 @@ export const useDownloads = defineStore('downloads', () => {
   function makeTask(id: string, s: DownloadSpec, external: boolean): DownloadTask {
     return {
       id,
+      kind: 'download',
+      localPath: '',
       serial: s.serial,
       remote: s.remote,
       name: s.remote.replace(/\/+$/, '').split('/').pop() || s.remote,
@@ -157,6 +169,20 @@ export const useDownloads = defineStore('downloads', () => {
     return created.map((t) => t.id)
   }
 
+  /** 批量创建上传任务（queued），返回与 specs 顺序一致的 taskId */
+  function createUpload(specs: UploadSpec[]): string[] {
+    const now = Date.now().toString(36)
+    const created = specs.map((s): DownloadTask => {
+      // 本地路径可能是 Windows 反斜杠分隔
+      const name = s.localPath.split(/[\\/]/).filter(Boolean).pop() ?? s.localPath
+      const remote = `${s.remoteDir.replace(/\/+$/, '')}/${name}`
+      const base = makeTask(`ul-${now}-${(++seq).toString(36)}`, { serial: s.serial, remote, localDir: s.remoteDir }, false)
+      return { ...base, kind: 'upload', localPath: s.localPath }
+    })
+    prepend(created)
+    return created.map((t) => t.id)
+  }
+
   /** 接管后端创建的拖出下载任务 */
   function adopt(list: DownloadCreated[]) {
     prepend(list.map((c) => makeTask(c.taskId, c, true)))
@@ -175,17 +201,30 @@ export const useDownloads = defineStore('downloads', () => {
     samples.delete(t.id)
   }
 
+  /** 执行上传并把进度写回任务 */
+  function push(t: DownloadTask, onUpload?: (p: UploadProgress) => void) {
+    return api.pushFile(t.serial, t.localPath, t.localDir, t.id, (p) => {
+      // 迟到的进度消息不能改写已收尾的任务
+      if (isTerminal(t.status)) return
+      Object.assign(t, { status: 'running', ...p })
+      sample(t)
+      onUpload?.(p)
+    })
+  }
+
   /** 执行任务；失败 / 取消时抛出错误，供调用方汇总 */
-  async function run(id: string): Promise<string> {
+  async function run(id: string, onUpload?: (p: UploadProgress) => void): Promise<string> {
     const t = find(id)
-    if (!t) throw new Error('下载任务不存在')
+    if (!t) throw new Error('传输任务不存在')
     if (t.status === 'cancelled') throw new Error('已取消')
     t.status = 'planning'
     sample(t)
     try {
-      const path = await api.pullPath(t.serial, t.remote, t.localDir, id)
+      const upload = t.kind === 'upload'
+      const path = upload ? await push(t, onUpload) : await api.pullPath(t.serial, t.remote, t.localDir, id)
       finish(t, 'done', {
-        dest: path,
+        // 上传任务保持显示目标目录
+        dest: upload ? t.dest : path,
         bytes: Math.max(t.bytes, t.total ?? 0),
         files: Math.max(t.files, t.totalFiles),
         error: null,
@@ -232,5 +271,5 @@ export const useDownloads = defineStore('downloads', () => {
   })
   const speed = computed(() => active.value.reduce((a, t) => a + t.speed, 0))
 
-  return { tasks, active, badge, overall, speed, init, create, land, run, cancel, remove, clearFinished, reveal }
+  return { tasks, active, badge, overall, speed, init, create, createUpload, land, run, cancel, remove, clearFinished, reveal }
 })

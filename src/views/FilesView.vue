@@ -1,17 +1,18 @@
 <script setup lang="ts">
 /**
  * 文件管理（多设备）：以「浏览设备」的目录结构为准导航，
- * 上传 / 新建文件夹 / 删除 / 下载 / 备份作用于全部所选设备的同一路径。
+ * 上传 / 新建文件夹 / 重命名 / 删除 / 下载 / 备份作用于全部所选设备的同一路径。
  * 多台下载时按设备分子目录保存，避免同名文件互相覆盖。
  * 下载以「设备 × 条目」为单位创建任务交给下载中心，触发后圆点飞入右上角图标，进度在下载中心查看。
  * 可按类型（图片 / 视频 / 音频等）筛选文件，目录始终保留以便继续浏览；勾选框支持 Shift 范围选择。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ask, open } from '@tauri-apps/plugin-dialog'
 import PageHeader from '../components/PageHeader.vue'
 import ProgressButton from '../components/ProgressButton.vue'
 import DeviceBar from '../components/DeviceBar.vue'
 import Modal from '../components/Modal.vue'
+import ContextMenu, { type MenuItem } from '../components/ContextMenu.vue'
 import BackupDialog from '../components/BackupDialog.vue'
 import BackupPanel from '../components/BackupPanel.vue'
 import TableHead from '../components/TableHead.vue'
@@ -232,7 +233,7 @@ const uploadProgress = ref(0)
  * 上传本地文件到当前目录（按钮选择与拖放共用）；拖放可带入文件夹。
  * 目标目录在开始时固定，上传期间切换目录不影响落点；结束时仍停留在该目录才刷新列表。
  */
-async function uploadPaths(list: string[]) {
+async function uploadPaths(list: string[], from?: DOMRect) {
   if (uploading.value || !list.length) return
   const dest = path.value
   uploading.value = true
@@ -246,23 +247,39 @@ async function uploadPaths(list: string[]) {
     ratios.set(key, ratio)
     uploadProgress.value = sum / jobs
   }
+  const serials = [...sel.active]
+  const specs = serials.flatMap((s) => list.map((f) => ({ serial: s, localPath: f, remoteDir: dest })))
+  const ids = downloads.createUpload(specs)
+  flyer.fly(from, ids.length).then(() => downloads.land(ids))
   try {
-    await eachDevice(`上传 ${list.length} 项`, list, async (s, f) => {
-      const key = `${s}\n${f}`
-      // 数据写完后还需等设备确认，确认前最多记 99%
-      await api.pushFile(s, f, dest, (p) => update(key, p.total ? Math.min(p.bytes / p.total, 0.99) : 0))
-      update(key, 1)
+    // 与下载一致：同一设备顺序执行，某项失败或取消不影响后续项，首个错误计入汇总提示
+    const results = await runBatch(serials, async (s) => {
+      let firstError: unknown = null
+      for (let i = 0; i < specs.length; i++) {
+        if (specs[i].serial !== s) continue
+        try {
+          // 数据写完后还需等设备确认，确认前最多记 99%
+          await downloads.run(ids[i], (p) => update(ids[i], p.total ? Math.min(p.bytes / p.total, 0.99) : 0))
+        } catch (e) {
+          firstError ??= e
+        }
+        update(ids[i], 1)
+      }
+      if (firstError) throw firstError
     })
+    report(`上传 ${list.length} 项`, results)
   } finally {
     uploading.value = false
   }
   if (path.value === dest) load()
 }
 
-async function upload() {
+async function upload(ev?: MouseEvent) {
+  // 对话框弹出前记录按钮位置，作为飞入动画起点
+  const from = (ev?.currentTarget as HTMLElement | null)?.getBoundingClientRect()
   const files = await open({ multiple: true, title: '选择要上传的文件' })
   if (!files) return
-  await uploadPaths(Array.isArray(files) ? files : [files])
+  await uploadPaths(Array.isArray(files) ? files : [files], from)
 }
 
 /* 历史实现：仅支持按钮选择，目标目录在每个文件上传时才读取；已由 uploadPaths 取代
@@ -277,8 +294,8 @@ async function upload() {
 
 // 拖入上传：未选择设备、目录加载中、有弹窗打开或正在上传时不接受投放
 const { hovering: dropCount } = useFileDrop(
-  () => !!browseSerial.value && !loading.value && !uploading.value && !showMkdir.value && !showBackup.value,
-  uploadPaths,
+  () => !!browseSerial.value && !loading.value && !uploading.value && !showMkdir.value && !showBackup.value && !renaming.value,
+  (paths) => uploadPaths(paths),
 )
 
 async function remove(names: string[]) {
@@ -293,6 +310,63 @@ async function mkdir() {
   await eachDevice('新建文件夹', [name], (s) => api.makeDir(s, full(name)))
   showMkdir.value = false
   mkdirName.value = ''
+  load()
+}
+
+/** 右键菜单位置与目标条目 */
+const menu = ref<{ x: number; y: number; entry: RemoteEntry } | null>(null)
+
+/** 右击已勾选项且勾选多项时，菜单作用于全部勾选项；否则只作用于当前项 */
+const menuItems = computed<MenuItem[]>(() => {
+  const e = menu.value?.entry
+  if (!e) return []
+  const names = checked.value.has(e.name) && checked.value.size > 1 ? [...checked.value] : [e.name]
+  const single = names.length === 1
+  const suffix = single ? '' : ` ${names.length} 项`
+  return [
+    ...(single && e.isDir ? [{ label: '打开', run: () => enter(e) }] : []),
+    { label: '重命名…', disabled: !single, run: () => startRename(e) },
+    { label: `下载${suffix}`, run: (ev: MouseEvent) => download(names, ev) },
+    { label: `删除${suffix}`, danger: true, run: () => remove(names) },
+  ]
+})
+
+function openMenu(ev: MouseEvent, entry: RemoteEntry) {
+  menu.value = { x: ev.clientX, y: ev.clientY, entry }
+}
+
+/** 正在重命名的条目；dir 在打开弹窗时固定，避免期间切换目录改错对象 */
+const renaming = ref<{ dir: string; name: string } | null>(null)
+const newName = ref('')
+const renameInput = ref<HTMLInputElement | null>(null)
+const renameBusy = ref(false)
+const canRename = computed(() => {
+  const v = newName.value.trim()
+  return !renameBusy.value && !!v && v !== renaming.value?.name && !v.includes('/') && v !== '.' && v !== '..'
+})
+
+async function startRename(e: RemoteEntry) {
+  renaming.value = { dir: path.value, name: e.name }
+  newName.value = e.name
+  await nextTick()
+  renameInput.value?.focus()
+  // 文件默认只选中主名部分，保留扩展名
+  const dot = e.isDir ? -1 : e.name.lastIndexOf('.')
+  renameInput.value?.setSelectionRange(0, dot > 0 ? dot : e.name.length)
+}
+
+async function rename() {
+  const target = renaming.value
+  if (!target || !canRename.value) return
+  renameBusy.value = true
+  try {
+    await eachDevice(`重命名「${target.name}」`, [target.name], (s, n) =>
+      api.renamePath(s, joinPath(target.dir, n), newName.value.trim()),
+    )
+  } finally {
+    renameBusy.value = false
+  }
+  renaming.value = null
   load()
 }
 
@@ -315,7 +389,7 @@ watch(
 <template>
   <PageHeader title="文件管理" :sub="sel.active.length ? `${sel.active.length} 台设备` : '请选择设备'">
     <ProgressButton
-      class="btn-ghost min-w-16"
+      class="btn-ghost"
       :loading="uploading"
       :progress="uploadProgress"
       :disabled="!browseSerial"
@@ -392,7 +466,7 @@ watch(
     </div>
 
     <p v-if="multi" class="mb-3 text-xs text-amber-300">
-      列表来自「{{ sel.nameOf(browseSerial) }}」；上传、新建、删除、下载、备份将作用于全部 {{ sel.active.length }} 台设备的相同路径。
+      列表来自「{{ sel.nameOf(browseSerial) }}」；上传、新建、重命名、删除、下载、备份将作用于全部 {{ sel.active.length }} 台设备的相同路径。
     </p>
 
     <div v-if="checked.size" class="mb-3 flex items-center gap-2 text-sm">
@@ -409,7 +483,14 @@ watch(
           <tr v-if="loading">
             <td colspan="5" class="py-10 text-center text-zinc-500">加载中…</td>
           </tr>
-          <tr v-for="e in table.sorted" v-else :key="e.name" class="hover:bg-zinc-900">
+          <tr
+            v-for="e in table.sorted"
+            v-else
+            :key="e.name"
+            class="hover:bg-zinc-900"
+            :class="{ 'bg-zinc-900': menu?.entry.name === e.name }"
+            @contextmenu.prevent="openMenu($event, e)"
+          >
             <!-- 复选框列仅 36px：去掉右内边距和默认外边距，否则复选框溢出后显示省略号 -->
             <td class="!pr-0">
               <input
@@ -468,6 +549,17 @@ watch(
       </p>
     </div>
   </div>
+
+  <ContextMenu v-if="menu" :x="menu.x" :y="menu.y" :items="menuItems" @close="menu = null" />
+
+  <Modal v-if="renaming" title="重命名" @close="renaming = null">
+    <input ref="renameInput" v-model="newName" class="input" aria-label="新名称" @keydown.enter="!$event.isComposing && rename()" />
+    <p v-if="multi" class="mt-2 text-xs text-amber-300">将在全部 {{ sel.active.length }} 台所选设备的相同路径上重命名</p>
+    <template #footer>
+      <button class="btn-ghost" @click="renaming = null">取消</button>
+      <button class="btn-primary" :disabled="!canRename" @click="rename">确定</button>
+    </template>
+  </Modal>
 
   <Modal v-if="showMkdir" title="新建文件夹" @close="showMkdir = false">
     <input v-model="mkdirName" class="input" placeholder="文件夹名称" @keyup.enter="mkdirName.trim() && mkdir()" />

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 下载任务行：名称与状态、进度条、已下载 / 总大小、速度与剩余时间、保存路径。
+ * 传输任务行：名称与状态、进度条、已传 / 总大小、速度与剩余时间、目标路径。
  * 总量未知或超出 sync 协议可表示范围（bytes > total）时显示不确定进度条。
  */
 import { computed } from 'vue'
@@ -25,6 +25,9 @@ const STATUS_TEXT: Record<DownloadTask['status'], string> = {
 }
 
 const t = computed(() => props.task)
+const statusText = computed(() =>
+  t.value.kind === 'upload' && t.value.status === 'running' ? '上传中' : STATUS_TEXT[t.value.status],
+)
 const device = computed(() => {
   const d = devices.bySerial(t.value.serial)
   return d ? deviceName(d) : t.value.serial
@@ -87,7 +90,7 @@ async function cancel() {
           'bg-emerald-900 text-emerald-300': t.status === 'done',
           'bg-rose-900 text-rose-300': t.status === 'failed',
         }"
-        >{{ t.cancelling ? '取消中…' : STATUS_TEXT[t.status] }}</span
+        >{{ t.cancelling ? '取消中…' : statusText }}</span
       >
     </div>
 
@@ -128,10 +131,13 @@ async function cancel() {
       </span>
     </div>
 
-    <!-- 设备 → 保存路径，操作按钮与之同行以压缩纵向空间 -->
+    <!-- 设备 → 保存路径（上传为 本机 → 设备路径），操作按钮与之同行以压缩纵向空间 -->
     <div class="mt-1.5 flex items-center gap-1.5 text-xs text-zinc-500">
-      <span class="shrink-0">{{ device }}</span>
-      <span class="shrink-0">→</span>
+      <span v-if="t.kind === 'upload'" class="shrink-0">本机 → {{ device }}</span>
+      <template v-else>
+        <span class="shrink-0">{{ device }}</span>
+        <span class="shrink-0">→</span>
+      </template>
       <span class="min-w-0 flex-1 truncate font-mono" :title="t.dest">{{ t.dest }}</span>
       <button
         v-if="!isTerminal(t.status)"
@@ -142,7 +148,7 @@ async function cancel() {
         {{ t.cancelling ? '取消中…' : '取消' }}
       </button>
       <button
-        v-if="t.status !== 'queued'"
+        v-if="t.kind === 'download' && t.status !== 'queued'"
         class="btn-ghost shrink-0 !px-2 !py-0.5 text-xs focus-visible:ring-1 focus-visible:ring-emerald-500 focus-visible:outline-none"
         :disabled="t.status === 'planning'"
         title="在文件管理器中显示"

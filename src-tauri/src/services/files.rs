@@ -14,8 +14,6 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use super::agent;
-// 上传与应用导出的进度结构一致（已传字节 / 总字节），直接复用
-use super::apps::ExportProgress as TransferProgress;
 use super::devices::DeviceService;
 use super::file_drag::{Completion, PromiseSpec, WriteError};
 use super::filetimes;
@@ -108,6 +106,20 @@ pub struct DownloadProgress {
     /// 本地保存路径：确定目标前为所选目录，之后为最终文件 / 目录路径
     pub dest: String,
     pub error: Option<String>,
+}
+
+/// 单个上传项（文件或文件夹）的进度，经命令的 Channel 推送；字段与前端 UploadProgress 一一对应
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadProgress {
+    pub bytes: u64,
+    /// 总字节数；全部为空文件时为 None
+    pub total: Option<u64>,
+    pub is_dir: bool,
+    pub files: u64,
+    pub total_files: u64,
+    /// 正在上传的远端文件
+    pub current: String,
 }
 
 /// 下载进度的节流推送器；未携带 taskId 的调用（旧接口）不推送事件
@@ -562,9 +574,39 @@ impl FileService {
     /// 上传文件或文件夹到远端目录，返回远端路径。
     /// 文件夹按原结构递归写入，远端同名目录合并、同名文件覆盖。
     /// `on_progress` 以整个上传项的字节数为总量，按固定间隔节流回调，开始与传输完毕时各回调一次。
-    pub async fn push<F>(&self, serial: &str, local: &Path, remote_dir: &str, mut on_progress: F) -> AppResult<String>
+    /// 携带 `task_id` 时可被 `cancel_download` 取消；取消前已传完的文件保留在设备上。
+    pub async fn push<F>(
+        &self,
+        serial: &str,
+        local: &Path,
+        remote_dir: &str,
+        task_id: Option<String>,
+        on_progress: F,
+    ) -> AppResult<String>
     where
-        F: FnMut(TransferProgress) + Send,
+        F: FnMut(UploadProgress) + Send,
+    {
+        let cancel = CancellationToken::new();
+        // 与下载共用取消令牌表，任务 ID 由前端保证全局唯一
+        if let Some(id) = &task_id {
+            self.downloads.lock().expect("downloads lock").insert(id.clone(), cancel.clone());
+        }
+        // 取消时直接丢弃进行中的传输，对应的 sync 会话随之关闭
+        let res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(cancelled_err()),
+            r = self.push_item(serial, local, remote_dir, on_progress) => r,
+        };
+        if let Some(id) = &task_id {
+            self.downloads.lock().expect("downloads lock").remove(id);
+        }
+        res
+    }
+
+    /// 上传主流程：扫描清单 → 逐个发送 → 创建空目录
+    async fn push_item<F>(&self, serial: &str, local: &Path, remote_dir: &str, mut on_progress: F) -> AppResult<String>
+    where
+        F: FnMut(UploadProgress) + Send,
     {
         let name = local.file_name().and_then(|n| n.to_str()).ok_or_else(|| AppError::msg("无效的本地文件"))?;
         // 历史实现：拒绝文件夹
@@ -576,21 +618,30 @@ impl FileService {
         let plan = plan_upload(local, &remote).await?;
         // 全部为空文件时没有可计算的比例，总量按未知处理
         let total = Some(plan.files.iter().map(|f| f.size).sum::<u64>()).filter(|n| *n > 0);
-        let mut bytes = 0u64;
+        let mut state = UploadProgress {
+            bytes: 0,
+            total,
+            is_dir: tokio::fs::metadata(local).await?.is_dir(),
+            files: 0,
+            total_files: plan.files.len() as u64,
+            current: String::new(),
+        };
         let mut last_emit = std::time::Instant::now();
-        on_progress(TransferProgress { bytes, total });
+        on_progress(state.clone());
         // 同一会话顺序发送全部文件，SEND 会自动创建缺失的父目录
         let mut sync = self.adb.sync(serial).await?;
         for f in &plan.files {
             let mut file = tokio::fs::File::open(&f.local).await?;
+            state.current = f.remote.clone();
             sync.push(&mut file, &f.remote, 0o644, chrono::Utc::now().timestamp() as u32, |n| {
-                bytes += n;
+                state.bytes += n;
                 if last_emit.elapsed() >= DOWNLOAD_EMIT_INTERVAL {
                     last_emit = std::time::Instant::now();
-                    on_progress(TransferProgress { bytes, total });
+                    on_progress(state.clone());
                 }
             })
             .await?;
+            state.files += 1;
         }
         sync.quit().await;
         // sync 协议无法表达空目录，需单独创建
@@ -600,7 +651,8 @@ impl FileService {
                 return Err(AppError::Adb(out.trim().to_string()));
             }
         }
-        on_progress(TransferProgress { bytes, total });
+        state.current.clear();
+        on_progress(state);
         Ok(remote)
     }
 
@@ -618,6 +670,17 @@ impl FileService {
 
     pub async fn mkdir(&self, serial: &str, path: &str) -> AppResult<()> {
         let out = self.adb.shell(serial, &format!("mkdir -p {} 2>&1", sh_quote(path))).await?;
+        if out.trim().is_empty() {
+            Ok(())
+        } else {
+            Err(AppError::Adb(out.trim().to_string()))
+        }
+    }
+
+    /// 在原目录内重命名文件或文件夹，不覆盖已有条目。
+    pub async fn rename(&self, serial: &str, path: &str, new_name: &str) -> AppResult<()> {
+        let script = rename_script(path, new_name, chrono::Utc::now().timestamp_millis())?;
+        let out = self.adb.shell(serial, &script).await?;
         if out.trim().is_empty() {
             Ok(())
         } else {
@@ -859,6 +922,35 @@ pub fn join_remote(dir: &str, name: &str) -> String {
     }
 }
 
+/// 生成重命名脚本：成功时无输出，失败时输出原因。
+/// 仅大小写变化时经临时名两步改名：共享存储不区分大小写，直接 mv 会被判定为同一文件。
+/// `stamp` 用于构造不易冲突的临时名。
+fn rename_script(path: &str, new_name: &str, stamp: i64) -> AppResult<String> {
+    let name = new_name.trim();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err(AppError::msg("名称无效：不能为空、不能包含 /"));
+    }
+    let (parent, old) = path
+        .trim_end_matches('/')
+        .rsplit_once('/')
+        .filter(|(_, old)| !old.is_empty())
+        .ok_or_else(|| AppError::msg("无法重命名该路径"))?;
+    let from = sh_quote(&format!("{parent}/{old}"));
+    let to = sh_quote(&format!("{parent}/{name}"));
+    let case_only = old != name && old.to_lowercase() == name.to_lowercase();
+    let (conflict, action) = if case_only {
+        let tmp = sh_quote(&format!("{parent}/.rename-{stamp}"));
+        (
+            format!("[ -e {to} ] && ! [ {from} -ef {to} ]"),
+            // 第二步失败时改回原名，避免文件停留在临时名
+            format!("mv {from} {tmp} && {{ mv {tmp} {to} || mv {tmp} {from}; }}"),
+        )
+    } else {
+        (format!("[ -e {to} ] || [ -L {to} ]"), format!("mv {from} {to}"))
+    };
+    Ok(format!("{{ if {conflict}; then echo 同名文件或文件夹已存在; else {action}; fi; }} 2>&1"))
+}
+
 fn sanitize_name(name: &str) -> String {
     name.chars()
         .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
@@ -900,6 +992,39 @@ mod tests {
         let files: Vec<_> = plan.files.iter().map(|f| (f.remote.as_str(), f.size)).collect();
         assert_eq!(files, [("/sdcard/up/a/b/data", 3)]);
         assert_eq!(plan.empty_dirs, ["/sdcard/up/empty"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 用本机 sh 执行脚本，校验冲突保护与仅大小写改名
+    #[cfg(unix)]
+    #[test]
+    fn rename_script_protects_existing_entries() {
+        let root = std::env::temp_dir().join(format!("mdroids-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("a b'c"), "1").unwrap();
+        std::fs::write(root.join("keep"), "2").unwrap();
+        let run = |from: &str, to: &str| {
+            let script = rename_script(&format!("{}/{from}", root.display()), to, 1).unwrap();
+            let out = std::process::Command::new("sh").arg("-c").arg(script).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let names = || {
+            let mut v: Vec<_> =
+                std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        };
+
+        assert!(!run("a b'c", "keep").is_empty());
+        assert!(!run("a b'c", "dir").is_empty());
+        assert_eq!(std::fs::read_to_string(root.join("keep")).unwrap(), "2");
+        assert_eq!(run("a b'c", "new"), "");
+        assert_eq!(run("new", "NEW"), "");
+        assert_eq!(names(), ["NEW", "dir", "keep"]);
+        assert!(!run("missing", "other").is_empty());
+        assert!(rename_script("/sdcard/a", "b/c", 1).is_err());
+        assert!(rename_script("/sdcard/a", "..", 1).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

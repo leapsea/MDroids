@@ -5,8 +5,7 @@ use tauri::State;
 
 use crate::adb::sync::RemoteEntry;
 use crate::error::{AppError, AppResult};
-use crate::services::apps::ExportProgress;
-use crate::services::files::DragEntry;
+use crate::services::files::{DragEntry, UploadProgress};
 use crate::state::AppState;
 use crate::toolchain::scrcpy_server::agent_jar_path;
 
@@ -79,15 +78,21 @@ pub async fn push_file(
     serial: String,
     local_path: String,
     remote_dir: String,
-    on_progress: Channel<ExportProgress>,
+    task_id: Option<String>,
+    on_progress: Channel<UploadProgress>,
 ) -> AppResult<String> {
     state
         .files
-        .push(&serial, &PathBuf::from(local_path), &remote_dir, |p| {
+        .push(&serial, &PathBuf::from(local_path), &remote_dir, task_id, |p| {
             // 窗口已关闭时推送会失败，不影响上传本身
             let _ = on_progress.send(p);
         })
         .await
+}
+
+#[tauri::command]
+pub async fn rename_path(state: State<'_, AppState>, serial: String, path: String, new_name: String) -> AppResult<()> {
+    state.files.rename(&serial, &path, &new_name).await
 }
 
 #[tauri::command]

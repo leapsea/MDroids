@@ -72,6 +72,7 @@ pub fn run() {
             commands::files::push_file,
             commands::files::delete_path,
             commands::files::make_dir,
+            commands::files::rename_path,
             commands::files::start_backup,
             commands::files::cancel_backup,
             commands::files::agent_available,

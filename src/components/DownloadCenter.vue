@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 下载中心：页头右上角的图标 + 任务列表弹层。
+ * 传输中心（上传与下载）：页头右上角的图标 + 任务列表弹层。
  * - 图标外圈显示进行中任务的整体进度，右上角角标为进行中任务数；
  * - 作为「飞入动画」的落点注册到 useFlyToDownloads；
  * - 点击展开任务列表，点击外部或按 Esc 关闭；
@@ -69,8 +69,8 @@ onUnmounted(() => {
       type="button"
       class="relative flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 focus-visible:ring-1 focus-visible:ring-emerald-500 focus-visible:outline-none active:bg-zinc-700"
       :class="{ '!bg-zinc-800 !text-zinc-100': open, '!text-sky-300': busy && !open }"
-      :title="busy ? `下载中心：${downloads.active.length} 个任务进行中` : '下载中心'"
-      aria-label="下载中心"
+      :title="busy ? `传输中心：${downloads.active.length} 个任务进行中` : '传输中心'"
+      aria-label="传输中心"
       :aria-expanded="open"
       aria-haspopup="dialog"
       @click="open = !open"
@@ -122,10 +122,10 @@ onUnmounted(() => {
         v-if="open"
         class="absolute top-full right-0 z-40 mt-2 flex max-h-[70vh] w-[26rem] flex-col rounded-lg border border-zinc-700 bg-zinc-900 shadow-2xl"
         role="dialog"
-        aria-label="下载任务"
+        aria-label="传输任务"
       >
         <div class="flex items-center gap-2 border-b border-zinc-800 px-4 py-2.5">
-          <h3 class="text-sm font-semibold text-zinc-100">下载任务</h3>
+          <h3 class="text-sm font-semibold text-zinc-100">传输任务</h3>
           <span class="text-xs text-zinc-500">
             进行中 {{ downloads.active.length }}
             <template v-if="busy && downloads.speed > 0"> · {{ fmtBytes(Math.round(downloads.speed)) }}/s</template>
@@ -161,8 +161,8 @@ onUnmounted(() => {
         </ul>
         -->
         <div v-else class="px-4 py-10 text-center text-sm text-zinc-500">
-          暂无下载任务
-          <p class="mt-1 text-xs text-zinc-600">在「文件管理」中下载的文件会显示在这里</p>
+          暂无传输任务
+          <p class="mt-1 text-xs text-zinc-600">在「文件管理」中上传和下载的文件会显示在这里</p>
         </div>
       </div>
     </Transition>
